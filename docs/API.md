@@ -234,7 +234,8 @@ match what the discovered publishers offer (a RELIABLE subscription still
 switches to BEST_EFFORT if any publisher is BEST_EFFORT, and to
 TRANSIENT_LOCAL only if every publisher offers it). With no publisher
 discovered yet, the subscription is BEST_EFFORT, which matches either kind
-when one appears.
+when one appears. If a BEST_EFFORT publisher appears on a topic already
+subscribed as RELIABLE, the subscription is re-created as BEST_EFFORT.
 
 `min_qos_depth` defaults to `10` (rather than `1`) so the ingest poll
 interval below can't overflow a shallow reader between polls.

@@ -331,6 +331,44 @@ TEST_F(GenericSubscriptionManagerTest, AdaptQosStaysReliableWhenAllPublishersAre
   EXPECT_EQ(manager_->adapt_qos("/qos_reliable_topic").reliability(), rclcpp::ReliabilityPolicy::Reliable);
 }
 
+TEST_F(GenericSubscriptionManagerTest, SwitchesToBestEffortWhenReliablePublisherIsReplaced) {
+  const std::string topic = "/qos_replaced_topic";
+  std::atomic<int> received{0};
+  auto callback = [&received](const std::string&, const std::shared_ptr<rclcpp::SerializedMessage>&, uint64_t) {
+    received++;
+  };
+
+  auto publisher = node_->create_publisher<sensor_msgs::msg::Imu>(topic, rclcpp::QoS(10).reliable());
+  wait_for_publisher_count(node_, topic, 1);
+  ASSERT_TRUE(manager_->subscribe(topic, "sensor_msgs/msg/Imu", callback));
+  ASSERT_TRUE(manager_->subscribe(topic, "sensor_msgs/msg/Imu", callback));
+
+  ASSERT_TRUE(publish_until_received(node_, *publisher, received));
+
+  publisher = node_->create_publisher<sensor_msgs::msg::Imu>(topic, rclcpp::SensorDataQoS());
+
+  EXPECT_TRUE(publish_until_received(node_, *publisher, received));
+  EXPECT_EQ(manager_->get_reference_count(topic), 2u);
+}
+
+TEST_F(GenericSubscriptionManagerTest, SwitchToBestEffortKeepsTransientLocal) {
+  const std::string topic = "/qos_latched_replaced_topic";
+  std::atomic<int> received{0};
+  auto callback = [&received](const std::string&, const std::shared_ptr<rclcpp::SerializedMessage>&, uint64_t) {
+    received++;
+  };
+
+  auto latched = node_->create_publisher<sensor_msgs::msg::Imu>(topic, rclcpp::QoS(1).reliable().transient_local());
+  wait_for_publisher_count(node_, topic, 1);
+  ASSERT_TRUE(manager_->subscribe(topic, "sensor_msgs/msg/Imu", callback));
+
+  auto best_effort =
+      node_->create_publisher<sensor_msgs::msg::Imu>(topic, rclcpp::QoS(1).best_effort().transient_local());
+
+  EXPECT_TRUE(publish_until_received(node_, *best_effort, received));
+  EXPECT_TRUE(manager_->is_transient_local(topic));
+}
+
 // ---------------------------------------------------------------------------
 // QoS depth aggregation
 //

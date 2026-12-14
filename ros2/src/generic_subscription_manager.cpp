@@ -22,7 +22,9 @@
 #include <rclcpp/version.h>
 
 #include <algorithm>
+#include <chrono>
 #include <rclcpp/typesupport_helpers.hpp>
+#include <utility>
 
 #include "pj_bridge/time_utils.hpp"
 
@@ -43,10 +45,10 @@ class DrainingSubscription : public rclcpp::GenericSubscription {
 
   DrainingSubscription(
       rclcpp::node_interfaces::NodeBaseInterface* node_base, std::shared_ptr<rcpputils::SharedLibrary> ts_lib,
-      const std::string& topic_name, const std::string& topic_type, const rclcpp::QoS& qos, Handler handler)
+      const std::string& topic_name, const std::string& topic_type, const rclcpp::QoS& qos, Handler handler,
+      const rclcpp::SubscriptionOptions& options)
       : rclcpp::GenericSubscription(
-            node_base, std::move(ts_lib), topic_name, topic_type, qos, unused_callback(),
-            rclcpp::SubscriptionOptions()),
+            node_base, std::move(ts_lib), topic_name, topic_type, qos, unused_callback(), options),
         handler_(std::move(handler)) {}
 
   void handle_serialized_message(
@@ -93,7 +95,11 @@ class DrainingSubscription : public rclcpp::GenericSubscription {
 
 GenericSubscriptionManager::GenericSubscriptionManager(
     rclcpp::Node::SharedPtr node, size_t min_qos_depth, size_t max_qos_depth)
-    : node_(node), min_qos_depth_(min_qos_depth), max_qos_depth_(max_qos_depth) {}
+    : node_(node), min_qos_depth_(min_qos_depth), max_qos_depth_(max_qos_depth) {
+  switch_timer_ =
+      node_->create_wall_timer(std::chrono::milliseconds(0), [this]() { switch_rejected_to_best_effort(); });
+  switch_timer_->cancel();
+}
 
 rclcpp::QoS GenericSubscriptionManager::adapt_qos(const std::string& topic_name) const {
   // Match the QoS the publishers actually offer (same policy as rosbag2):
@@ -172,17 +178,8 @@ bool GenericSubscriptionManager::subscribe(
 
   try {
     rclcpp::QoS qos = adapt_qos(topic_name);
-    bool transient_local = (qos.durability() == rclcpp::DurabilityPolicy::TransientLocal);
-
-    auto subscription = std::make_shared<DrainingSubscription>(
-        node_->get_node_base_interface().get(), rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp"),
-        topic_name, topic_type, qos,
-        [topic_name, callback](const std::shared_ptr<rclcpp::SerializedMessage>& msg, uint64_t receive_time_ns) {
-          callback(topic_name, msg, receive_time_ns);
-        });
-    node_->get_node_topics_interface()->add_subscription(subscription, nullptr);
-
-    subscriptions_[topic_name] = SubscriptionInfo{subscription, 1, transient_local};
+    auto subscription = create_subscription(topic_name, topic_type, qos, callback);
+    subscriptions_.emplace(topic_name, SubscriptionInfo{subscription, 1, qos, topic_type, callback, false});
 
     return true;
   } catch (const std::exception& e) {
@@ -190,6 +187,71 @@ bool GenericSubscriptionManager::subscribe(
         node_->get_logger(), "Failed to create subscription for topic '%s' (type '%s'): %s", topic_name.c_str(),
         topic_type.c_str(), e.what());
     return false;
+  }
+}
+
+std::shared_ptr<rclcpp::GenericSubscription> GenericSubscriptionManager::create_subscription(
+    const std::string& topic_name, const std::string& topic_type, const rclcpp::QoS& qos,
+    const Ros2MessageCallback& callback) {
+  auto make = [&](const rclcpp::SubscriptionOptions& options) {
+    return std::make_shared<DrainingSubscription>(
+        node_->get_node_base_interface().get(), rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp"),
+        topic_name, topic_type, qos,
+        [topic_name, callback](const std::shared_ptr<rclcpp::SerializedMessage>& msg, uint64_t receive_time_ns) {
+          callback(topic_name, msg, receive_time_ns);
+        },
+        options);
+  };
+
+  rclcpp::SubscriptionOptions options;
+  options.event_callbacks.incompatible_qos_callback = [this,
+                                                       topic_name](rclcpp::QOSRequestedIncompatibleQoSInfo& info) {
+    if (info.last_policy_kind != RMW_QOS_POLICY_RELIABILITY) {
+      RCLCPP_WARN(
+          node_->get_logger(), "A publisher on '%s' offers incompatible QoS (%s); its messages are not received",
+          topic_name.c_str(), rclcpp::qos_policy_name_from_kind(info.last_policy_kind).c_str());
+      return;
+    }
+    // Deferred: this callback belongs to the subscription being replaced.
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = subscriptions_.find(topic_name);
+    if (it != subscriptions_.end()) {
+      it->second.rejected = true;
+      switch_timer_->reset();
+    }
+  };
+
+  std::shared_ptr<rclcpp::GenericSubscription> subscription;
+  try {
+    subscription = make(options);
+  } catch (const rclcpp::UnsupportedEventTypeException&) {
+    subscription = make(rclcpp::SubscriptionOptions());  // Not every RMW reports incompatible QoS.
+  }
+  node_->get_node_topics_interface()->add_subscription(subscription, nullptr);
+  return subscription;
+}
+
+// A publisher that replaces (or joins) RELIABLE ones after subscribe time may
+// be BEST_EFFORT. Only reliability changes: dropping TRANSIENT_LOCAL would
+// lose the retained samples of the publishers that still match.
+void GenericSubscriptionManager::switch_rejected_to_best_effort() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  switch_timer_->cancel();
+
+  for (auto& [topic_name, info] : subscriptions_) {
+    const bool rejected = std::exchange(info.rejected, false);
+    if (!rejected || info.qos.reliability() == rclcpp::ReliabilityPolicy::BestEffort) {
+      continue;
+    }
+    rclcpp::QoS qos = info.qos;
+    qos.best_effort();
+    try {
+      info.subscription = create_subscription(topic_name, info.topic_type, qos, info.callback);
+      info.qos = qos;
+      RCLCPP_INFO(node_->get_logger(), "Switched '%s' to BEST_EFFORT to match a new publisher", topic_name.c_str());
+    } catch (const std::exception& e) {
+      RCLCPP_ERROR(node_->get_logger(), "Failed to switch '%s' to BEST_EFFORT: %s", topic_name.c_str(), e.what());
+    }
   }
 }
 
@@ -246,7 +308,7 @@ bool GenericSubscriptionManager::is_transient_local(const std::string& topic_nam
   if (it == subscriptions_.end()) {
     return false;
   }
-  return it->second.transient_local;
+  return it->second.qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
 }
 
 }  // namespace pj_bridge
