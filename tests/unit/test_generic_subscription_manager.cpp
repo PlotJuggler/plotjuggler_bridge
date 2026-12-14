@@ -69,6 +69,22 @@ void wait_for_publisher_count(
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 }
+
+// Publishes until `received` (incremented by the test's callback) moves, or 5 s.
+bool publish_until_received(
+    const rclcpp::Node::SharedPtr& node, rclcpp::Publisher<sensor_msgs::msg::Imu>& publisher,
+    std::atomic<int>& received) {
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  received = 0;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (received.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    publisher.publish(sensor_msgs::msg::Imu());
+    executor.spin_some();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return received.load() > 0;
+}
 }  // namespace
 
 class GenericSubscriptionManagerTest : public ::testing::Test {
@@ -292,18 +308,27 @@ TEST_F(GenericSubscriptionManagerTest, AdaptsQosToBestEffortPublisher) {
 
   ASSERT_TRUE(manager_->subscribe("/qos_be_topic", "sensor_msgs/msg/Imu", callback));
 
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node_);
+  EXPECT_TRUE(publish_until_received(node_, *publisher, received))
+      << "RELIABLE subscription never matches a BEST_EFFORT publisher";
+}
 
-  sensor_msgs::msg::Imu msg;
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (received.load() == 0 && std::chrono::steady_clock::now() < deadline) {
-    publisher->publish(msg);
-    executor.spin_some();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
+TEST_F(GenericSubscriptionManagerTest, BestEffortPublisherStartedAfterSubscribeIsReceived) {
+  std::atomic<int> received{0};
+  auto callback = [&received](const std::string&, const std::shared_ptr<rclcpp::SerializedMessage>&, uint64_t) {
+    received++;
+  };
 
-  EXPECT_GT(received.load(), 0) << "RELIABLE subscription never matches a BEST_EFFORT publisher";
+  ASSERT_TRUE(manager_->subscribe("/qos_late_be_topic", "sensor_msgs/msg/Imu", callback));
+  auto publisher = node_->create_publisher<sensor_msgs::msg::Imu>("/qos_late_be_topic", rclcpp::SensorDataQoS());
+
+  EXPECT_TRUE(publish_until_received(node_, *publisher, received));
+}
+
+TEST_F(GenericSubscriptionManagerTest, AdaptQosStaysReliableWhenAllPublishersAreReliable) {
+  auto publisher = node_->create_publisher<sensor_msgs::msg::Imu>("/qos_reliable_topic", rclcpp::QoS(10).reliable());
+  wait_for_publisher_count(node_, "/qos_reliable_topic", 1);
+
+  EXPECT_EQ(manager_->adapt_qos("/qos_reliable_topic").reliability(), rclcpp::ReliabilityPolicy::Reliable);
 }
 
 // ---------------------------------------------------------------------------

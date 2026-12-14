@@ -109,6 +109,8 @@ rclcpp::QoS GenericSubscriptionManager::adapt_qos(const std::string& topic_name)
   if (publishers.empty()) {
     // No info yet → same fallback the per-publisher rule below uses.
     qos.keep_last(std::min(kFallbackDepth, max_qos_depth_));
+    // BEST_EFFORT matches whichever publisher shows up later; RELIABLE would not.
+    qos.best_effort();
     return qos;
   }
 
