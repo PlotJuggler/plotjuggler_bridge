@@ -33,6 +33,7 @@ requirements:
     - pkg-config
   host:
     - ros-${{ ros_distro }}-rclcpp
+    - ros-${{ ros_distro }}-rosidl-typesupport-introspection-cpp
     - ros-${{ ros_distro }}-ament-cmake
     - ros-${{ ros_distro }}-ament-index-cpp
     - ros-${{ ros_distro }}-sensor-msgs
@@ -45,6 +46,7 @@ requirements:
     - nlohmann_json
   run:
     - ros-${{ ros_distro }}-rclcpp
+    - ros-${{ ros_distro }}-rosidl-typesupport-introspection-cpp
     - ros-${{ ros_distro }}-ament-index-cpp
     - ros-${{ ros_distro }}-sensor-msgs
     - ros-${{ ros_distro }}-nav-msgs

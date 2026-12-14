@@ -19,15 +19,122 @@
 
 #include "pj_bridge_ros2/schema_extractor.hpp"
 
+#include <rclcpp/version.h>
+
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <fstream>
 #include <mutex>
+#include <rclcpp/typesupport_helpers.hpp>
+#include <rosidl_typesupport_introspection_cpp/field_types.hpp>
+#include <rosidl_typesupport_introspection_cpp/message_introspection.hpp>
 #include <shared_mutex>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_set>
 #include <vector>
 
 namespace pj_bridge {
+
+namespace {
+namespace introspection = rosidl_typesupport_introspection_cpp;
+
+constexpr const char* kDefinitionSeparator =
+    "================================================================================";
+constexpr const char* kIntrospectionTypesupport = "rosidl_typesupport_introspection_cpp";
+
+std::string builtin_type_name(uint8_t type_id) {
+  switch (type_id) {
+    case introspection::ROS_TYPE_BOOLEAN:
+      return "bool";
+    case introspection::ROS_TYPE_OCTET:
+      return "byte";
+    case introspection::ROS_TYPE_CHAR:
+      return "char";
+    case introspection::ROS_TYPE_FLOAT:
+      return "float32";
+    case introspection::ROS_TYPE_DOUBLE:
+      return "float64";
+    case introspection::ROS_TYPE_INT8:
+      return "int8";
+    case introspection::ROS_TYPE_UINT8:
+      return "uint8";
+    case introspection::ROS_TYPE_INT16:
+      return "int16";
+    case introspection::ROS_TYPE_UINT16:
+      return "uint16";
+    case introspection::ROS_TYPE_INT32:
+      return "int32";
+    case introspection::ROS_TYPE_UINT32:
+      return "uint32";
+    case introspection::ROS_TYPE_INT64:
+      return "int64";
+    case introspection::ROS_TYPE_UINT64:
+      return "uint64";
+    case introspection::ROS_TYPE_STRING:
+      return "string";
+    case introspection::ROS_TYPE_WSTRING:
+      return "wstring";
+    default:
+      throw std::runtime_error("field type " + std::to_string(type_id) + " has no .msg equivalent");
+  }
+}
+
+// "package/Type", the form .msg definitions use for nested types.
+std::string definition_type_name(const introspection::MessageMembers& message) {
+  const std::string message_namespace = message.message_namespace_;  // "package::action"
+  return message_namespace.substr(0, message_namespace.find("::")) + "/" + message.message_name_;
+}
+
+// A bounded sequence has a length prefix on the wire and a fixed array does
+// not, so "[<=N]" must not degrade to "[N]".
+std::string array_suffix(const introspection::MessageMember& field) {
+  if (!field.is_array_) {
+    return "";
+  }
+  if (field.array_size_ == 0) {
+    return "[]";
+  }
+  return (field.is_upper_bound_ ? "[<=" : "[") + std::to_string(field.array_size_) + "]";
+}
+
+// Definition rebuilt from the compiled type. Unlike the .msg file it has no
+// comments or constants. Throws if the type or its typesupport is missing.
+std::string definition_from_typesupport(const std::string& message_type) {
+  auto library = rclcpp::get_typesupport_library(message_type, kIntrospectionTypesupport);
+#if RCLCPP_VERSION_MAJOR >= 28  // Jazzy+
+  const auto* root = rclcpp::get_message_typesupport_handle(message_type, kIntrospectionTypesupport, *library);
+#else
+  const auto* root = rclcpp::get_typesupport_handle(message_type, kIntrospectionTypesupport, *library);
+#endif
+
+  std::ostringstream output;
+  std::vector<const introspection::MessageMembers*> messages = {
+      static_cast<const introspection::MessageMembers*>(root->data)};
+  std::unordered_set<std::string> seen;
+
+  for (size_t i = 0; i < messages.size(); ++i) {  // grows as nested types are found
+    const auto& message = *messages[i];
+    if (i > 0) {
+      output << "\n" << kDefinitionSeparator << "\nMSG: " << definition_type_name(message) << "\n";
+    }
+    for (uint32_t f = 0; f < message.member_count_; ++f) {
+      const auto& field = message.members_[f];
+      std::string type_name;
+      if (field.type_id_ == introspection::ROS_TYPE_MESSAGE) {
+        const auto* nested = static_cast<const introspection::MessageMembers*>(field.members_->data);
+        type_name = definition_type_name(*nested);
+        if (seen.insert(type_name).second) {
+          messages.push_back(nested);
+        }
+      } else {
+        type_name = builtin_type_name(field.type_id_);
+      }
+      output << type_name << array_suffix(field) << " " << field.name_ << "\n";
+    }
+  }
+  return output.str();
+}
+}  // namespace
 
 std::string SchemaExtractor::get_message_definition(const std::string& message_type) {
   auto result = try_get_message_definition(message_type);
@@ -53,8 +160,16 @@ tl::expected<std::string, std::string> SchemaExtractor::try_get_message_definiti
   std::ostringstream result;
   std::unordered_set<std::string> processed_types;
 
-  if (!build_message_definition_recursive(package_name, type_name, result, processed_types, true)) {
-    return tl::unexpected<std::string>("failed to resolve message definition for '" + message_type + "'");
+  // Only pkg/msg/Type has a .msg file: action feedback and service event types
+  // are generated from .action and .srv files.
+  if (message_type != package_name + "/msg/" + type_name ||
+      !build_message_definition_recursive(package_name, type_name, result, processed_types, true)) {
+    try {
+      result.str(definition_from_typesupport(message_type));
+    } catch (const std::exception& e) {
+      return tl::unexpected<std::string>(
+          "failed to resolve message definition for '" + message_type + "': " + e.what());
+    }
   }
 
   std::string definition = result.str();
@@ -110,7 +225,7 @@ bool SchemaExtractor::build_message_definition_recursive(
   }
 
   if (!is_root) {
-    output << "\n================================================================================\n";
+    output << "\n" << kDefinitionSeparator << "\n";
     output << "MSG: " << full_type << "\n";
   }
 

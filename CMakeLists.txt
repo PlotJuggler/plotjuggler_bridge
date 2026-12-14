@@ -165,6 +165,7 @@ endif()
 if(ament_cmake_FOUND)
   find_package(ament_index_cpp REQUIRED)
   find_package(rclcpp REQUIRED)
+  find_package(rosidl_typesupport_introspection_cpp REQUIRED)
   find_package(sensor_msgs REQUIRED)
   find_package(nav_msgs REQUIRED)
 
@@ -190,6 +191,7 @@ if(ament_cmake_FOUND)
   target_link_libraries(pj_bridge_ros2_lib PUBLIC
     ament_index_cpp::ament_index_cpp
     rclcpp::rclcpp
+    rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp
     ${sensor_msgs_TARGETS}
     ${nav_msgs_TARGETS}
   )

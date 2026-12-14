@@ -35,6 +35,8 @@ namespace pj_bridge {
  *
  * Reads .msg files from ROS2 packages and recursively expands
  * nested message types to produce the full message definition text.
+ * Types without a .msg file (action feedback, service events) are rebuilt
+ * from the package's introspection typesupport.
  *
  * Thread safety: Thread-safe for concurrent access using shared_mutex.
  */

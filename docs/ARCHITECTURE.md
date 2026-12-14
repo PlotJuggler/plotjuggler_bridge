@@ -4,7 +4,7 @@
 
 pj_bridge is a multi-backend bridge server that forwards middleware topic data over WebSocket to PlotJuggler clients. A backend-agnostic core library (`app/`) is shared by three backend-specific adapters:
 
-- **ROS2 backend** (`ros2/`) — uses `rclcpp`, schema from `.msg` files
+- **ROS2 backend** (`ros2/`) — uses `rclcpp`, schema from `.msg` files (from the introspection typesupport for action and service types)
 - **RTI backend** (`rti/`) — uses RTI Connext DDS, schema from OMG IDL (build disabled, code preserved)
 - **FastDDS backend** (`fastdds/`) — uses eProsima Fast DDS 3.4 (via Conan), schema from OMG IDL
 
