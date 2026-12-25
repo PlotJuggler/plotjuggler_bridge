@@ -71,14 +71,23 @@ class GenericSubscriptionManager {
   struct SubscriptionInfo {
     std::shared_ptr<rclcpp::GenericSubscription> subscription;
     size_t reference_count;
-    bool transient_local;  ///< durability actually used for this subscription
+    rclcpp::QoS qos;  ///< requested by this subscription
+    std::string topic_type;
+    Ros2MessageCallback callback;
+    bool rejected = false;  ///< RELIABLE, and a BEST_EFFORT publisher could not match it
   };
+
+  std::shared_ptr<rclcpp::GenericSubscription> create_subscription(
+      const std::string& topic_name, const std::string& topic_type, const rclcpp::QoS& qos,
+      const Ros2MessageCallback& callback);
+  void switch_rejected_to_best_effort();
 
   rclcpp::Node::SharedPtr node_;
   size_t min_qos_depth_;
   size_t max_qos_depth_;
   mutable std::mutex mutex_;
   std::unordered_map<std::string, SubscriptionInfo> subscriptions_;
+  rclcpp::TimerBase::SharedPtr switch_timer_;  ///< one-shot, armed when a subscription is rejected
 };
 
 }  // namespace pj_bridge
