@@ -18,6 +18,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <rclcpp/version.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -335,4 +336,35 @@ TEST_F(SchemaExtractorTest, EmptyMessageDefinitionDistinguishedFromFailure) {
 
   auto malformed = extractor_->try_get_message_definition("not-a-type");
   EXPECT_FALSE(malformed.has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Types without a .msg file, rebuilt from the introspection typesupport
+// ---------------------------------------------------------------------------
+TEST_F(SchemaExtractorTest, ActionFeedbackMessage) {
+  auto schema = extractor_->try_get_message_definition("example_interfaces/action/Fibonacci_FeedbackMessage");
+
+  ASSERT_TRUE(schema.has_value()) << schema.error();
+  const std::string separator = "\n" + std::string(80, '=') + "\n";
+  EXPECT_EQ(
+      *schema,
+      "unique_identifier_msgs/UUID goal_id\n"
+      "example_interfaces/Fibonacci_Feedback feedback\n" +
+          separator + "MSG: unique_identifier_msgs/UUID\nuint8[16] uuid\n" + separator +
+          "MSG: example_interfaces/Fibonacci_Feedback\nint32[] sequence\n");
+}
+
+TEST_F(SchemaExtractorTest, ServiceEventKeepsBoundedSequences) {
+#if RCLCPP_VERSION_MAJOR < 21
+  GTEST_SKIP() << "Service introspection was added in ROS 2 Iron";
+#endif
+  auto schema = extractor_->try_get_message_definition("example_interfaces/srv/AddTwoInts_Event");
+
+  ASSERT_TRUE(schema.has_value()) << schema.error();
+  EXPECT_NE(schema->find("example_interfaces/AddTwoInts_Request[<=1] request\n"), std::string::npos) << *schema;
+  EXPECT_NE(schema->find("MSG: example_interfaces/AddTwoInts_Request\nint64 a\nint64 b\n"), std::string::npos);
+}
+
+TEST_F(SchemaExtractorTest, UnknownActionTypeFails) {
+  EXPECT_FALSE(extractor_->try_get_message_definition("example_interfaces/action/Nope_FeedbackMessage").has_value());
 }

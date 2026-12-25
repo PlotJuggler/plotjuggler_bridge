@@ -197,10 +197,10 @@ ros2 run pj_bridge pj_bridge_ros2 --ros-args -p port:=9091
 
 ### "Failed to get schema for topic" error
 
-The message type's .msg file was not found. Ensure the ROS2 package containing the message type is installed and sourced:
+The message type was not found. Ensure the ROS2 package containing it is installed and sourced in the terminal that runs the bridge:
 
 ```bash
-ros2 interface show <package_name>/msg/<MessageType>
+ros2 pkg prefix <package_name>
 ```
 
 ### Session timeout / Automatic unsubscription

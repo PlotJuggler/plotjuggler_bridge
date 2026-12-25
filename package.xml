@@ -14,6 +14,7 @@
 
   <depend>ament_index_cpp</depend>
   <depend>rclcpp</depend>
+  <depend>rosidl_typesupport_introspection_cpp</depend>
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>
 
@@ -29,6 +30,7 @@
   <exec_depend>geometry_msgs</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>example_interfaces</test_depend>
   <test_depend>geometry_msgs</test_depend>
   <!-- The QoS depth aggregation tests force RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
        (the default rmw_fastrtps_cpp does not propagate publisher history depth
